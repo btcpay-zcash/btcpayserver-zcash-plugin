@@ -1,3 +1,4 @@
+using Zkool.GraphQL;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
@@ -62,7 +63,7 @@ namespace BTCPayServer.Plugins.ZCash.Services
             WalletBackends = _ZcashLikeConfiguration.ZcashLikeConfigurationItems
                 .Where(pair => pair.Value.WalletBackend == WalletBackend.ZkoolGraphQL)
                 .ToImmutableDictionary(pair => pair.Key, pair => (IZcashWalletBackend)new ZkoolGraphQlBackend(
-                    pair.Key, new ZkoolGraphQlClient(pair.Value.GraphQlEndpointUri, httpClientFactory.CreateClient(), pair.Value.GraphQlToken),
+                    pair.Key, new ZkoolGraphQlClient(pair.Value.GraphQlEndpointUri, httpClientFactory.CreateClient(), webSocketEndpoint: null, authToken: pair.Value.GraphQlToken),
                     _dbContextFactory, this.environment, loggerFactory.CreateLogger<ZkoolGraphQlBackend>()));
             CashCowWalletGraphQlClients =
                 _ZcashLikeConfiguration.ZcashLikeConfigurationItems
@@ -166,20 +167,10 @@ namespace BTCPayServer.Plugins.ZCash.Services
         
         private async Task<long> CreateTestWalletAsync(ZkoolGraphQlClient graphQlClient, string label, string key, string passphrase, long birthHeight, bool useInternalAddresses)
         {
-            var data = await graphQlClient.SendAsync(@"
-mutation($newAccount: NewAccount!) {
-  createAccount(newAccount: $newAccount)
-}", new
+            var data = await graphQlClient.CreateAccountAsync(new NewAccountInput
             {
-                newAccount = new
-                {
-                    name = label,
-                    key = key,
-                    passphrase = passphrase,
-                    aindex = 0,
-                    birth = birthHeight,
-                    useInternal = useInternalAddresses
-                }
+                Name = label, Key = key, Passphrase = passphrase,
+                Birth = checked((int)birthHeight), UseInternal = useInternalAddresses
             });
 
 
@@ -190,7 +181,7 @@ mutation($newAccount: NewAccount!) {
         {
             for (var attempt = 0; attempt < 120; attempt++)
             {
-                var height = await wallet.SendAsync("query { currentHeight }");
+                var height = await wallet.GetCurrentHeightAsync();
                 if (height["currentHeight"]!.Value<long>() >= target) return;
                 await Task.Delay(2000);
             }
@@ -199,13 +190,7 @@ mutation($newAccount: NewAccount!) {
 
         private async Task MakeCashCowFat(ZkoolGraphQlClient cashcow, JsonRpcClient daemon)
         {
-            var existing = await cashcow.SendAsync(@"
-                query($accountFilter: AccountFilter) {
-                accounts(accountFilter: $accountFilter) {
-                    id
-                    balance
-                }
-                }", new { accountFilter = new { id = CashCowAccountId } });
+            var existing = await cashcow.SendAsync(ZkoolOperations.AccountBalances, new { accountFilter = new { id = CashCowAccountId } });
 
             if (existing["accounts"]?.Any() != true)
             {
@@ -213,13 +198,7 @@ mutation($newAccount: NewAccount!) {
                 await CreateTestWalletAsync(cashcow, "cashcow", "", "", 1, false);
             }
 
-            var data = await cashcow.SendAsync(@"
-                query($accountFilter: AccountFilter) {
-                accounts(accountFilter: $accountFilter) {
-                    id
-                    balance
-                }
-                }", new { accountFilter = new { id = CashCowAccountId } });
+            var data = await cashcow.SendAsync(ZkoolOperations.AccountBalances, new { accountFilter = new { id = CashCowAccountId } });
 
             var account = data["accounts"]?.FirstOrDefault();
             if (account == null)
@@ -235,22 +214,14 @@ mutation($newAccount: NewAccount!) {
             }
 
             // Coinbase maturity is relative to the actual chain tip, including reused regtests.
-            var beforeMining = await cashcow.SendAsync("query { currentHeight }");
+            var beforeMining = await cashcow.GetCurrentHeightAsync();
             var targetHeight = beforeMining["currentHeight"]!.Value<long>() + MaturityThreshold + 10;
             _logger.LogInformation("Mining blocks for the cashcow...");
             await daemon.SendRpc10CommandAsync<int[], string[]>("generate", new[] { MaturityThreshold + 10 });
             await WaitForWalletHeightAsync(cashcow, targetHeight);
 
             // 3. Get a destination address on the cashcow account.
-            var addrData = await cashcow.SendAsync(@"
-                mutation($idAccount: Int!) {
-                newAddresses(idAccount: $idAccount) {
-                    ua
-                    transparent
-                    sapling
-                    orchard
-                }
-                }", new { idAccount = CashCowAccountId });
+            var addrData = await cashcow.SendAsync(ZkoolOperations.AddressReceivers, new { idAccount = CashCowAccountId });
             var destination = addrData["newAddresses"]?["ua"]?.Value<string>()
                             ?? addrData["newAddresses"]?["transparent"]?.Value<string>();
             if (string.IsNullOrEmpty(destination))
@@ -260,12 +231,7 @@ mutation($newAccount: NewAccount!) {
             }
 
             // 4. Find or create the miner account over the coinbase outputs.
-            var minerExisting = await cashcow.SendAsync(@"
-                query($accountFilter: AccountFilter) {
-                accounts(accountFilter: $accountFilter) {
-                    id
-                }
-                }", new { accountFilter = new { name = "cashcow-miner" } });
+            var minerExisting = await cashcow.SendAsync(ZkoolOperations.FilteredAccountIds, new { accountFilter = new { name = "cashcow-miner" } });
 
             long minerId;
             var minerAccount = minerExisting["accounts"]?.FirstOrDefault();
@@ -278,17 +244,11 @@ mutation($newAccount: NewAccount!) {
                 minerId = await CreateTestWalletAsync(cashcow, "cashcow-miner", CashcowMinerSeed, "", 1, false);
             }
 
-            await cashcow.SendAsync(@"
-                mutation($idAccounts: [Int!]!) {
-                synchronize(idAccounts: $idAccounts)
-                }", new { idAccounts = new[] { (int)minerId } });
+            await cashcow.SynchronizeAsync([checked((int)minerId)]);
 
             // 5. Shield matured notes from the miner to the cashcow address.
             var matureHeight = targetHeight - MaturityThreshold;
-            var notesData = await cashcow.SendAsync(@"
-                query($idAccount: Int!) {
-                notesByAccount(idAccount: $idAccount) { id height value }
-                }", new { idAccount = minerId });
+            var notesData = await cashcow.GetNotesAsync(checked((int)minerId));
 
             var notes = notesData["notesByAccount"]?
                 .Where(n => (n["height"]?.Value<long>() ?? 0) < matureHeight)
@@ -302,30 +262,20 @@ mutation($newAccount: NewAccount!) {
 
             var total = notes.Sum(n => ParseDecimal(n["value"]))
                 .ToString("0.########", CultureInfo.InvariantCulture);
-            await cashcow.SendAsync(@"
-                mutation($idAccount: Int!, $payment: Payment!) {
-                pay(idAccount: $idAccount, payment: $payment)
-                }", new
-                {
-                    idAccount = minerId,
-                    payment = new
-                    {
-                        recipients = new[] { new { address = destination, amount = total } },
-                        recipientPaysFee = true,
-                        confirmations = MaturityThreshold
-                    }
-                });
+            await cashcow.PayAsync(checked((int)minerId), new PaymentInput
+            {
+                Recipients = [new RecipientInput { Address = destination, Amount = total }],
+                RecipientPaysFee = true,
+                Confirmations = MaturityThreshold
+            });
 
             // 6. Confirm the shielding tx, then sync the cashcow account.
-            var h = await cashcow.SendAsync("query { currentHeight }");
+            var h = await cashcow.GetCurrentHeightAsync();
             // await daemon.SendCommandAsync<GenerateBlocksNoAddress, JsonRpcClient.NoRequestModel>(
             //     "generate", new GenerateBlocksNoAddress { AmountOfBlocks = 10 });
             await daemon.SendRpc10CommandAsync<int[], string[]>("generate", new[] { 10 });
             await WaitForWalletHeightAsync(cashcow, h["currentHeight"]!.Value<long>() + 10);
-            await cashcow.SendAsync(@"
-                mutation($idAccounts: [Int!]!) {
-                synchronize(idAccounts: $idAccounts)
-                }", new { idAccounts = new[] { CashCowAccountId } });
+            await cashcow.SynchronizeAsync([CashCowAccountId]);
 
             _logger.LogInformation("Mining succeed! Cashcow funded");
         }

@@ -1,0 +1,56 @@
+name: Zkool GraphQL client
+
+on:
+  pull_request:
+    paths: ['src/Zkool.GraphQL/**', 'tests/Zkool.GraphQL.Tests/**', '.github/workflows/zkool-graphql.yml']
+  push:
+    branches: [master, dev]
+    tags: ['zkool-graphql-v*']
+    paths: ['src/Zkool.GraphQL/**', 'tests/Zkool.GraphQL.Tests/**', '.github/workflows/zkool-graphql.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet test tests/Zkool.GraphQL.Tests -c Release
+      - name: Pack client
+        shell: bash
+        run: |
+          args=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            args+=("-p:PackageVersion=${GITHUB_REF_NAME#zkool-graphql-v}")
+          fi
+          dotnet pack src/Zkool.GraphQL -c Release -o artifacts "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: zkool-graphql
+          path: artifacts/*.nupkg
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    environment: nuget
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: zkool-graphql
+          path: artifacts
+      - uses: NuGet/login@v1
+        id: login
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - run: dotnet nuget push artifacts/*.nupkg --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}

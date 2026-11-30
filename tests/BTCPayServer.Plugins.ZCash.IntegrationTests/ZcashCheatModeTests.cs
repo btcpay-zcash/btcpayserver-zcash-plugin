@@ -1,3 +1,4 @@
+using Zkool.GraphQL;
 using BTCPayServer.Payments;
 using BTCPayServer.Services.Invoices;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -235,7 +236,7 @@ public class ZcashCheatModeTests : ZcashIntegrationTestBase
     [InlineData("gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg")]
     public void WalletRejectionCannotBeReportedAsSuccessfulPayment(string walletResult)
     {
-        var error = Assert.Throws<InvalidOperationException>(() => Services.ZkoolGraphQlClient.RequireTransactionId(JToken.FromObject(walletResult)));
+        var error = Assert.Throws<InvalidOperationException>(() => Services.ZkoolGraphQlBackend.RequireTransactionId(JToken.FromObject(walletResult)));
         if (!string.IsNullOrEmpty(walletResult))
             Assert.Contains(walletResult, error.Message);
     }
@@ -243,7 +244,7 @@ public class ZcashCheatModeTests : ZcashIntegrationTestBase
     [Fact]
     public async Task UnsupportedGraphQlOperationFailsExplicitly()
     {
-        await Assert.ThrowsAsync<Services.ZkoolGraphQlClient.GraphQlApiException>(() => GraphQl.SendAsync("query { notImplemented }"));
+        await Assert.ThrowsAsync<ZkoolGraphQlClient.GraphQlApiException>(() => GraphQl.SendAsync("query { notImplemented }"));
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using Zkool.GraphQL;
 using Newtonsoft.Json.Linq;
 using Microsoft.Playwright;
 using Xunit;
@@ -217,7 +218,7 @@ public class ZcashCheckoutPlaywrightTests(ITestOutputHelper output)
                 var remainingAmount = paymentLink!.Split("amount=")[1].Split('&')[0];
                 if (scenario == "partial-old")
                 {
-                    using var client = new Services.ZkoolGraphQlClient(new Uri(server.CashcowUrl), new HttpClient());
+                    using var client = new ZkoolGraphQlClient(new Uri(server.CashcowUrl), new HttpClient());
                     await client.SendAsync("mutation($idAccount: Int!, $payment: Payment!) { pay(idAccount: $idAccount, payment: $payment) }",
                         new { idAccount = 1, payment = new { recipients = new[] { new { address = oldAddress!.Trim(), amount = remainingAmount } } } });
                 }
@@ -241,7 +242,7 @@ public class ZcashCheckoutPlaywrightTests(ITestOutputHelper output)
             await Expect(page.Locator("xpath=//*[text()=\"Invoice Paid\" or text()=\"Payment Received\"]")).ToBeVisibleAsync(new() { Timeout = 60_000 });
             if (scenario == "exact" && !server.UsesRegtest)
             {
-                using var wallet = new Services.ZkoolGraphQlClient(new Uri(server.CashcowUrl), new HttpClient());
+                using var wallet = new ZkoolGraphQlClient(new Uri(server.CashcowUrl), new HttpClient());
                 await wallet.SendAsync("mutation { mockDisconnectTip }");
                 await AssertConfirmationsAsync(merchant, invoiceId, "1 / 2");
                 await using var db = new Npgsql.NpgsqlConnection(server.DatabaseConnectionString);
@@ -267,7 +268,7 @@ public class ZcashCheckoutPlaywrightTests(ITestOutputHelper output)
     private static async Task<string> NewViewingKeyAsync(BrowserTestServer server, bool secondOwner = false)
     {
         if (!server.UsesRegtest) return secondOwner ? MockZkool.MockViewingKeys.Second : MockZkool.MockViewingKeys.First;
-        using var client = new Services.ZkoolGraphQlClient(new Uri(server.CashcowUrl), new HttpClient());
+        using var client = new ZkoolGraphQlClient(new Uri(server.CashcowUrl), new HttpClient());
         var account = await client.SendAsync("mutation($newAccount: NewAccount!) { createAccount(newAccount: $newAccount) }",
             new { newAccount = new { name = $"browser-receiver-{Guid.NewGuid():N}", key = "", aindex = 0, birth = 1, useInternal = false } });
         var key = await client.SendAsync("query($id: Int!) { unifiedFullViewingKey(idAccount: $id) }",
@@ -285,7 +286,7 @@ public class ZcashCheckoutPlaywrightTests(ITestOutputHelper output)
         {
             // This legacy account has no exportable full viewing key. Both stores
             // must still be able to import keys, issue invoices and receive payments.
-            using var wallet = new Services.ZkoolGraphQlClient(new Uri(server.CashcowUrl), new HttpClient());
+            using var wallet = new ZkoolGraphQlClient(new Uri(server.CashcowUrl), new HttpClient());
             await wallet.SendAsync("mutation($a: NewAccount!) { createAccount(newAccount: $a) }",
                 new { a = new { name = "store:retired", aindex = 0 } });
         }
@@ -407,14 +408,14 @@ public class ZcashCheckoutPlaywrightTests(ITestOutputHelper output)
         }
         var paymentLink = await page.Locator("#PayInWallet").GetAttributeAsync("href");
         var amount = paymentLink!.Split("amount=")[1].Split('&')[0];
-        using var wallet = new Services.ZkoolGraphQlClient(new Uri(server.CashcowUrl), new HttpClient());
+        using var wallet = new ZkoolGraphQlClient(new Uri(server.CashcowUrl), new HttpClient());
         var startedAt = DateTimeOffset.UtcNow;
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         var result = await wallet.SendAsync(
             "mutation($idAccount: Int!, $payment: Payment!) { pay(idAccount: $idAccount, payment: $payment) }",
             new { idAccount = 1, payment = new { recipients = new[] { new { address, amount } } } });
         var mutationReturnedAt = DateTimeOffset.UtcNow;
-        var txid = Services.ZkoolGraphQlClient.RequireTransactionId(result["pay"]);
+        var txid = Services.ZkoolGraphQlBackend.RequireTransactionId(result["pay"]);
         var paymentId = $"{txid}#{account}#{index}";
         var wait = System.Diagnostics.Stopwatch.StartNew();
         await using var payment = new Npgsql.NpgsqlCommand(
@@ -491,10 +492,10 @@ public class ZcashCheckoutPlaywrightTests(ITestOutputHelper output)
         await page.Locator("#ExpirySeconds").FillAsync("2");
         await SubmitCheatFormAsync(page, "#Expire", "/expire");
         await server.StopDetectionAsync();
-        using var wallet = new Services.ZkoolGraphQlClient(new Uri(server.CashcowUrl), new HttpClient());
+        using var wallet = new ZkoolGraphQlClient(new Uri(server.CashcowUrl), new HttpClient());
         var paid = await wallet.SendAsync("mutation($idAccount: Int!, $payment: Payment!) { pay(idAccount: $idAccount, payment: $payment) }",
             new { idAccount = 1, payment = new { recipients = new[] { new { address, amount } } } });
-        var txid = Services.ZkoolGraphQlClient.RequireTransactionId(paid["pay"]);
+        var txid = Services.ZkoolGraphQlBackend.RequireTransactionId(paid["pay"]);
         using var http = new HttpClient();
         using var mined = await http.PostAsync(new Uri(new Uri(server.CashcowUrl), "/rpc"),
             new StringContent("{\"method\":\"generate\",\"params\":[2]}", System.Text.Encoding.UTF8, "application/json"));

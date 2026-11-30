@@ -1,3 +1,4 @@
+using Zkool.GraphQL;
 using System.Net.Sockets;
 using BBTCPayServer.Plugins.ZCash.RPC;
 using BTCPayServer.Plugins.ZCash.Services;

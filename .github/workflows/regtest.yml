@@ -71,15 +71,23 @@ jobs:
 
       - name: Build BTCPay and install Chromium
         run: |
-          dotnet build "$TEST_PROJECT" --configuration Debug -m:1
-          pwsh "$TEST_PROJECT/bin/Debug/net10.0/playwright.ps1" install --with-deps chromium
+          dotnet build "$TEST_PROJECT" --configuration Release -m:1
+          pwsh "$TEST_PROJECT/bin/Release/net10.0/playwright.ps1" install --with-deps chromium
+      - name: Package the plugin for the checkout tests
+        run: |
+          dotnet publish Plugins/ZCash/BTCPayServer.Plugins.ZCash.csproj -c Release -o "$RUNNER_TEMP/zec-publish"
+          dotnet run -c Release --project btcpayserver/BTCPayServer.PluginPacker -- \
+            "$RUNNER_TEMP/zec-publish" BTCPayServer.Plugins.ZCash "$RUNNER_TEMP/zec-packed"
+          package=("$RUNNER_TEMP"/zec-packed/BTCPayServer.Plugins.ZCash/*/*.btcpay)
+          unzip -t "${package[0]}" Zkool.GraphQL.dll
+          echo "BTCPAY_TEST_PLUGIN_PACKAGE=${package[0]}" >> "$GITHUB_ENV"
       - name: Start a fresh regtest chain and wallets
         id: chain
         run: ci/zcash-regtest/scripts/regtest.sh start --fresh
       - name: Test payments against regtest
         timeout-minutes: 35
         run: |
-          dotnet test "$TEST_PROJECT" --no-build --configuration Debug \
+          dotnet test "$TEST_PROJECT" --no-build --configuration Release \
             --filter 'Wallet=Regtest' \
             --blame-hang-timeout 6m \
             --logger 'console;verbosity=normal' --logger 'trx;LogFileName=regtest.trx' \
@@ -93,7 +101,7 @@ jobs:
       - name: Test address retries in checkout
         timeout-minutes: 10
         run: |
-          dotnet test "$TEST_PROJECT" --no-build --configuration Debug \
+          dotnet test "$TEST_PROJECT" --no-build --configuration Release \
             --filter 'FullyQualifiedName~ZcashAddressRetryTests' \
             --blame-hang-timeout 6m \
             --logger 'console;verbosity=normal' --logger 'trx;LogFileName=address-retry.trx' \

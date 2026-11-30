@@ -1,3 +1,5 @@
+using Zkool.GraphQL;
+using System.Globalization;
 using System.Threading.Tasks;
 
 using BTCPayServer.Payments;
@@ -18,18 +20,15 @@ public class GenerateBlocksNoAddress
 public class ZcashCheckoutCheatModeExtension : ICheckoutCheatModeExtension
 {
     private readonly ZcashRPCProvider _rpcProvider;
-    // private readonly ZkoolGraphQlClient _graphQlClient;
     private readonly ZcashLikeSpecificBtcPayNetwork _network;
     private readonly PaymentMethodId _paymentMethodId;
 
     public ZcashCheckoutCheatModeExtension(
         ZcashRPCProvider rpcProvider,
-        // ZkoolGraphQlClient graphQlClient,
         ZcashLikeSpecificBtcPayNetwork network,
         PaymentMethodId paymentMethodId)
     {
         _rpcProvider = rpcProvider;
-        // _graphQlClient = graphQlClient;
         _network = network;
         _paymentMethodId = paymentMethodId;
     }
@@ -45,33 +44,18 @@ public class ZcashCheckoutCheatModeExtension : ICheckoutCheatModeExtension
         var cashcow = _rpcProvider.CashCowWalletGraphQlClients[_network.CryptoCode.ToUpperInvariant()];
         var accountId = 1;
         
-        await cashcow.SendAsync(@"
-mutation($idAccounts: [Int!]!) {
-  synchronize(idAccounts: $idAccounts)
-}", new { idAccounts = accountId });
+        await cashcow.SynchronizeAsync([accountId]);
 
-        var payResult = await cashcow.SendAsync(
-            @"mutation Pay($id: Int!, $payment: Payment!) {
-                pay(idAccount: $id, payment: $payment)
-            }",
-            new
+        var payResult = await cashcow.PayAsync(accountId, new PaymentInput
+        {
+            Recipients = [new RecipientInput
             {
-                id = accountId,
-                payment = new
-                {
-                    recipients = new[]
-                    {
-                        new
-                        {
-                            address = payInvoiceContext.PaymentPrompt.Destination,
-                            amount = payInvoiceContext.Amount
-                        }
-                    }
-                }
-            });
+                Address = payInvoiceContext.PaymentPrompt.Destination,
+                Amount = payInvoiceContext.Amount.ToString(CultureInfo.InvariantCulture)
+            }]
+        });
 
-        // return payResult["pay"]?.Value<long>() ?? 0;
-        var txId = ZkoolGraphQlClient.RequireTransactionId(payResult["pay"]);
+        var txId = ZkoolGraphQlBackend.RequireTransactionId(payResult["pay"]);
         return new ICheckoutCheatModeExtension.PayInvoiceResult(txId);
     }
 
@@ -82,15 +66,12 @@ mutation($idAccounts: [Int!]!) {
         var cashcow = _rpcProvider.CashCowWalletGraphQlClients[_network.CryptoCode.ToUpperInvariant()];
 
 
-        var before = await cashcow.SendAsync("query { currentHeight }");
+        var before = await cashcow.GetCurrentHeightAsync();
         var target = before["currentHeight"]!.Value<long>() + mineBlockContext.BlockCount;
         await daemon.SendRpc10CommandAsync<int[], string[]>("generate", new[] { mineBlockContext.BlockCount });
         // Zebra acknowledges mining before lightwalletd necessarily serves those blocks.
         await ZcashRPCProvider.WaitForWalletHeightAsync(cashcow, target);
-        await cashcow.SendAsync(@"
-mutation($idAccounts: [Int!]!) {
-  synchronize(idAccounts: $idAccounts)
-}", new { idAccounts = 1 });
+        await cashcow.SynchronizeAsync([1]);
 
         return new ICheckoutCheatModeExtension.MineBlockResult();
     }
