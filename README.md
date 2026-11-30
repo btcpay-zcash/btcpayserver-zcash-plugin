@@ -24,6 +24,8 @@ checkout cheatmode, see [docs/local-testing.md](docs/local-testing.md).
 dotnet test tests/BTCPayServer.Plugins.ZCash.IntegrationTests/BTCPayServer.Plugins.ZCash.IntegrationTests.csproj
 ```
 
+The reusable [Zkool.GraphQL client](src/Zkool.GraphQL/README.md) builds with the plugin and can be published independently to NuGet.
+
 ## Full Node
 
 Use the [Docker wallet fragment and local lightwalletd options](docs/installation.md#optional-local-zebra-and-lightwalletd)

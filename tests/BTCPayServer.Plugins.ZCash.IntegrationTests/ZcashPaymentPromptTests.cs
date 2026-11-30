@@ -1,3 +1,4 @@
+using Zkool.GraphQL;
 using BTCPayServer.Data;
 using BTCPayServer.Logging;
 using BTCPayServer.Payments;

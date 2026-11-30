@@ -11,13 +11,16 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Newtonsoft.Json.Serialization;
 
-namespace BTCPayServer.Plugins.ZCash.Services
+namespace Zkool.GraphQL
 {
-    public class ZkoolGraphQlClient : IDisposable
+    public partial class ZkoolGraphQlClient : IDisposable
     {
         private readonly GraphQLHttpClient _client;
 
-        public ZkoolGraphQlClient(Uri httpEndpoint, HttpClient httpClient, string authToken = null)
+        public ZkoolGraphQlClient(Uri httpEndpoint, HttpClient httpClient, Uri webSocketEndpoint = null)
+            : this(httpEndpoint, httpClient, webSocketEndpoint, null) { }
+
+        public ZkoolGraphQlClient(Uri httpEndpoint, HttpClient httpClient, Uri webSocketEndpoint, string authToken)
         {
             var wsEndpoint = new UriBuilder(httpEndpoint)
             {
@@ -28,7 +31,7 @@ namespace BTCPayServer.Plugins.ZCash.Services
             var options = new GraphQLHttpClientOptions
             {
                 EndPoint = httpEndpoint,
-                WebSocketEndPoint = wsEndpoint,
+                WebSocketEndPoint = webSocketEndpoint ?? wsEndpoint,
                 WebSocketProtocol = "graphql-transport-ws",
                 // Juniper supplies GraphQL-level heartbeats. Its Warp adapter tries
                 // to deserialize native WebSocket pong frames as JSON and closes
@@ -54,25 +57,13 @@ namespace BTCPayServer.Plugins.ZCash.Services
         public async Task<JObject> SendAsync(string query, object variables = null, CancellationToken cancellationToken = default)
         {
             var request = new GraphQLRequest { Query = query, Variables = variables };
-            var response = await _client.SendQueryAsync<JObject>(request, cancellationToken);
+
+            var response = await _client.SendQueryAsync<JObject>(request, cancellationToken).ConfigureAwait(false);
 
             if (response.Errors?.Any() is true)
                 throw new GraphQlApiException(response.Errors.Select(e => e.Message));
 
             return response.Data ?? new JObject();
-        }
-
-        public static string RequireTransactionId(JToken token)
-        {
-            var txid = token?.Value<string>();
-            if (txid == null || txid.Length != 64 || !txid.All(Uri.IsHexDigit))
-            {
-                var reason = string.IsNullOrWhiteSpace(txid)
-                    ? "The wallet did not return a valid transaction ID."
-                    : $"The wallet did not return a valid transaction ID. Wallet response: {txid}";
-                throw new InvalidOperationException($"{reason} Check wallet status before retrying.");
-            }
-            return txid;
         }
 
         public IObservable<GraphQLResponse<JObject>> CreateSubscriptionStream(GraphQLRequest request, Action<Exception> webSocketExceptionHandler)

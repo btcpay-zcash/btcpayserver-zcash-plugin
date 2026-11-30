@@ -27,18 +27,9 @@
     </ProjectReference>
   </ItemDefinitionGroup>
 
-
-  <!-- If you reference another project, by default, the dlls won't be copied in the published plugin, you need <Private>true</Private> -->
-  <!--
-  <ItemGroup>
-    <ProjectReference Include="..\submodules\some-client\src\Some.Client\Some.Client.csproj">
-      <Private>true</Private>
-    </ProjectReference>
-  </ItemGroup>
-  -->
-
   <ItemGroup>
     <ProjectReference Include="..\..\btcpayserver\BTCPayServer\BTCPayServer.csproj" />
+    <ProjectReference Include="../../src/Zkool.GraphQL/Zkool.GraphQL.csproj" Private="true" ExcludeAssets="none" />
   </ItemGroup>
   <ItemGroup Condition="'$(Configuration)' != 'Release'">
     <!-- Match BTCPayServer.Rating's Roslyn version to avoid EF Design's 5.0/5.3 conflict. -->
@@ -50,8 +41,6 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="GraphQL.Client" Version="6.1.0" />
-    <PackageReference Include="GraphQL.Client.Serializer.Newtonsoft" Version="6.1.0" />
     <PackageReference Include="System.Reactive" Version="6.0.1" />
   </ItemGroup>
   <ItemGroup>

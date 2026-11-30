@@ -1,3 +1,4 @@
+using Zkool.GraphQL;
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
@@ -75,26 +76,14 @@ namespace BTCPayServer.Plugins.ZCash.Services
         
         public async Task<long> SynchronizeAsync(IReadOnlyList<long> accountIds, CancellationToken cancellationToken)
         {
-            var data = await _graphQlClient.SendAsync(@"
-mutation($idAccounts: [Int!]!) {
-  synchronize(idAccounts: $idAccounts)
-}", new { idAccounts = accountIds.Select(id => (int)id).ToArray() }, cancellationToken);
+            var data = await _graphQlClient.SynchronizeAsync(accountIds.Select(id => checked((int)id)).ToArray(), cancellationToken);
 
             return data["synchronize"]?.Value<long>() ?? 0;
         }
 
         public async Task<IReadOnlyList<WalletAccount>> GetAccountsAsync(CancellationToken cancellationToken = default)
         {
-            var data = await _graphQlClient.SendAsync(@"
-query {
-  accounts {
-    id
-    name
-    aindex
-    height
-    balance
-  }
-}", cancellationToken: cancellationToken);
+            var data = await _graphQlClient.GetAccountsAsync(cancellationToken: cancellationToken);
 
             return data["accounts"]?.Select(account => new WalletAccount
             {
@@ -133,9 +122,10 @@ query {
             if (existing != null)
                 return new WalletAccountCreationResult { AccountIndex = existing.Id };
 
-            var data = await _graphQlClient.SendAsync(
-                "mutation($a: NewAccount!) { createAccount(newAccount: $a) }",
-                new { a = new { name = label, key, aindex = 0, birth = request.BirthHeight, useInternal = false } }, cancellationToken);
+            var data = await _graphQlClient.CreateAccountAsync(new NewAccountInput
+            {
+                Name = label, Key = key, Birth = checked((int?)request.BirthHeight)
+            }, cancellationToken);
             var id = data["createAccount"]?.Value<int>();
             if (id is not > 0) throw new InvalidOperationException("The wallet did not return a receiving account.");
             if (await ReadViewingKeyAsync(id.Value, cancellationToken) != key)
@@ -192,8 +182,7 @@ query {
         {
             try
             {
-                var data = await _graphQlClient.SendAsync(
-                    "query($id: Int!) { unifiedFullViewingKey(idAccount: $id) }", new { id }, cancellationToken);
+                var data = await _graphQlClient.GetAccountViewingKeyAsync(id, cancellationToken);
                 return data["unifiedFullViewingKey"]?.Value<string>() ?? throw new InvalidOperationException("Missing wallet viewing key.");
             }
             catch (ZkoolGraphQlClient.GraphQlApiException ex) when (ex.Message == "Viewing key has no receivers")
@@ -240,16 +229,7 @@ query {
         public async Task<WalletBalance> GetBalanceAsync(long accountIndex, CancellationToken cancellationToken = default)
         {
             var accountId = await ResolveGraphQlAccountIdAsync(accountIndex, cancellationToken);
-            var data = await _graphQlClient.SendAsync(@"
-query($idAccount: Int!) {
-  balanceByAccount(idAccount: $idAccount) {
-    height
-    total
-    transparent
-    sapling
-    orchard
-  }
-}", new { idAccount = accountId }, cancellationToken);
+            var data = await _graphQlClient.GetBalanceAsync(accountId, cancellationToken);
 
             var balance = data["balanceByAccount"];
             return new WalletBalance
@@ -286,15 +266,7 @@ query($idAccount: Int!) {
 
             // notesByAccount contains only unspent notes. Invoice recovery needs receipts
             // even after the merchant spends them, as well as transactions still in the mempool.
-            var data = await _graphQlClient.SendAsync(@"
-query($idAccount: Int!) {
-  transactionsByAccount(idAccount: $idAccount) {
-    txid height notes { value address diversifierIndex }
-  }
-  unconfirmedByAccount(idAccount: $idAccount) {
-    txid notes { value address diversifierIndex }
-  }
-}", new { idAccount = accountId }, cancellationToken);
+            var data = await _graphQlClient.GetTransactionHistoryAsync(accountId, cancellationToken);
             var confirmed = data["transactionsByAccount"]?.SelectMany(tx => FlattenTransactionNotes(accountIndex, currentHeight, tx))
                 ?? Enumerable.Empty<WalletTransfer>();
             var unconfirmed = data["unconfirmedByAccount"]?.SelectMany(tx => FlattenUnconfirmedNotes(accountIndex, tx))
@@ -312,18 +284,7 @@ query($idAccount: Int!) {
 
             try
             {
-                var data = await _graphQlClient.SendAsync(@"
-query($idAccount: Int!, $txid: String!) {
-  transactionById(idAccount: $idAccount, txid: $txid) {
-    txid
-    height
-    notes {
-      value
-      address
-      diversifierIndex
-    }
-  }
-}", new { idAccount = accountId, txid = transactionId }, cancellationToken);
+                var data = await _graphQlClient.GetTransactionAsync(accountId, transactionId, cancellationToken);
 
                 var transaction = data["transactionById"];
                 if (transaction is JObject)
@@ -342,17 +303,7 @@ query($idAccount: Int!, $txid: String!) {
             {
             }
 
-            var unconfirmed = await _graphQlClient.SendAsync(@"
-query($idAccount: Int!) {
-  unconfirmedByAccount(idAccount: $idAccount) {
-    txid
-    notes {
-      value
-      address
-      diversifierIndex
-    }
-  }
-}", new { idAccount = accountId }, cancellationToken);
+            var unconfirmed = await _graphQlClient.GetUnconfirmedTransactionsAsync(accountId, cancellationToken);
 
             var tx = unconfirmed["unconfirmedByAccount"]?.FirstOrDefault(token =>
                 string.Equals(token["txid"]?.Value<string>(), transactionId, StringComparison.OrdinalIgnoreCase));
@@ -381,14 +332,7 @@ query($idAccount: Int!) {
             var accountId = await ResolveGraphQlAccountIdAsync(accountIndex, cancellationToken);
             var currentHeight = await GetCurrentHeightAsync(cancellationToken);
 
-            var data = await _graphQlClient.SendAsync(@"
-query($idAccount: Int!, $minHeight: Int) {
-  transactionsByAccount(idAccount: $idAccount, height: $minHeight) {
-    txid
-    height
-    notes { value address diversifierIndex }
-  }
-}", new { idAccount = accountId, minHeight }, cancellationToken);
+            var data = await _graphQlClient.GetTransactionsAsync(accountId, checked((int)minHeight), cancellationToken);
 
             return data["transactionsByAccount"]?.SelectMany(tx => FlattenTransactionNotes(accountIndex, currentHeight, tx))
                 .Where(t => diversifierIndices == null || diversifierIndices.Contains(t.AddressIndex)).ToList()
@@ -398,18 +342,10 @@ query($idAccount: Int!, $minHeight: Int) {
         public async Task<WalletPreparedPayment> PreparePaymentAsync(long accountIndex, WalletPaymentRequest request, CancellationToken cancellationToken = default)
         {
             var accountId = await ResolveGraphQlAccountIdAsync(accountIndex, cancellationToken);
-            var prepared = await _graphQlClient.SendAsync(@"
-query($idAccount: Int!, $payment: Payment!) {
-  prepareSend(idAccount: $idAccount, payment: $payment)
-}", new { idAccount = accountId, payment = MapPayment(request) }, cancellationToken);
+            var prepared = await _graphQlClient.PrepareSendAsync(accountId, MapPayment(request), cancellationToken);
 
             var payload = prepared["prepareSend"]?.Value<string>();
-            var decoded = await _graphQlClient.SendAsync(@"
-query($pczt: String!) {
-  decodePczt(pczt: $pczt) {
-    fee
-  }
-}", new { pczt = payload }, cancellationToken);
+            var decoded = await _graphQlClient.DecodePcztAsync(payload, cancellationToken);
 
             return new WalletPreparedPayment
             {
@@ -421,14 +357,11 @@ query($pczt: String!) {
         public async Task<WalletSentPayment> SendPaymentAsync(long accountIndex, WalletPaymentRequest request, CancellationToken cancellationToken = default)
         {
             var accountId = await ResolveGraphQlAccountIdAsync(accountIndex, cancellationToken);
-            var data = await _graphQlClient.SendAsync(@"
-mutation($idAccount: Int!, $payment: Payment!) {
-  pay(idAccount: $idAccount, payment: $payment)
-}", new { idAccount = accountId, payment = MapPayment(request) }, cancellationToken);
+            var data = await _graphQlClient.PayAsync(accountId, MapPayment(request), cancellationToken);
 
             return new WalletSentPayment
             {
-                TransactionId = ZkoolGraphQlClient.RequireTransactionId(data["pay"])
+                TransactionId = RequireTransactionId(data["pay"])
             };
         }
 
@@ -455,12 +388,7 @@ mutation($idAccount: Int!, $payment: Payment!) {
                 foreach (var account in accounts)
                 {
                     var accountId = await ResolveGraphQlAccountIdAsync(account.AccountIndex, cancellationToken);
-                    var data = await _graphQlClient.SendAsync(@"
-query($idAccount: Int!) {
-  unconfirmedByAccount(idAccount: $idAccount) {
-    txid
-  }
-}", new { idAccount = accountId }, cancellationToken);
+                    var data = await _graphQlClient.SendAsync(ZkoolOperations.UnconfirmedTransactionIds, new { idAccount = accountId }, cancellationToken);
 
                     var seen = data["unconfirmedByAccount"]?
                                    .Select(token => token["txid"]?.Value<string>())
@@ -491,19 +419,13 @@ query($idAccount: Int!) {
 
         private async Task<long> GetCurrentHeightAsync(CancellationToken cancellationToken)
         {
-            var data = await _graphQlClient.SendAsync("query { currentHeight }", cancellationToken: cancellationToken);
+            var data = await _graphQlClient.GetCurrentHeightAsync(cancellationToken);
             return data["currentHeight"]?.Value<long>() ?? 0;
         }
 
-        private async Task<long> ResolveGraphQlAccountIdAsync(long accountIndex, CancellationToken cancellationToken)
+        private async Task<int> ResolveGraphQlAccountIdAsync(long accountIndex, CancellationToken cancellationToken)
         {
-            var data = await _graphQlClient.SendAsync(@"
-query {
-  accounts {
-    id
-    aindex
-  }
-}", cancellationToken: cancellationToken);
+            var data = await _graphQlClient.SendAsync(ZkoolOperations.AccountIds, cancellationToken: cancellationToken);
 
             var account = data["accounts"]?.FirstOrDefault(token => token["id"]?.Value<long>() == accountIndex);
             if (account == null)
@@ -511,7 +433,7 @@ query {
                 throw new InvalidOperationException($"Could not resolve GraphQL account id for account index {accountIndex}.");
             }
 
-            return account["id"]?.Value<long>() ?? accountIndex;
+            return checked((int)accountIndex);
         }
 
         // zkool before 6.36 opens newAddresses' transaction as DEFERRED. While a
@@ -527,23 +449,14 @@ query {
         internal static bool IsDatabaseLocked(ZkoolGraphQlClient.GraphQlApiException ex) =>
             ex.Message.Contains("database is locked", StringComparison.OrdinalIgnoreCase);
 
-        private async Task<WalletAddress> CreateOrGetAddressAsync(long accountId, CancellationToken cancellationToken)
+        private async Task<WalletAddress> CreateOrGetAddressAsync(int accountId, CancellationToken cancellationToken)
         {
             JObject data;
             for (var attempt = 0; ; attempt++)
             {
                 try
                 {
-                    data = await _graphQlClient.SendAsync(@"
-mutation($idAccount: Int!) {
-  newAddresses(idAccount: $idAccount) {
-    ua
-    transparent
-    sapling
-    orchard
-    diversifierIndex
-  }
-}", new { idAccount = accountId }, cancellationToken);
+                    data = await _graphQlClient.CreateAddressesAsync(accountId, cancellationToken);
                     break;
                 }
                 catch (ZkoolGraphQlClient.GraphQlApiException ex) when (IsDatabaseLocked(ex) && attempt < NewAddressRetryDelays.Length)
@@ -674,20 +587,33 @@ mutation($idAccount: Int!) {
                 : checked((long) decimal.Round(ParseDecimal(token), MidpointRounding.AwayFromZero));
         }
 
-        private static object MapPayment(WalletPaymentRequest request)
+        public static string RequireTransactionId(JToken token)
         {
-            return new
+            var txid = token?.Value<string>();
+            if (txid == null || txid.Length != 64 || !txid.All(Uri.IsHexDigit))
             {
-                recipients = request.Recipients?.Select(recipient => new
+                var reason = string.IsNullOrWhiteSpace(txid)
+                    ? "The wallet did not return a valid transaction ID."
+                    : $"The wallet did not return a valid transaction ID. Wallet response: {txid}";
+                throw new InvalidOperationException($"{reason} Check wallet status before retrying.");
+            }
+            return txid;
+        }
+
+        private static PaymentInput MapPayment(WalletPaymentRequest request)
+        {
+            return new PaymentInput
+            {
+                Recipients = request.Recipients?.Select(recipient => new RecipientInput
                 {
-                    address = recipient.Address,
-                    amount = ToGraphQlAmount(recipient.Amount),
-                    memo = recipient.Memo,
-                    assetDesc = recipient.AssetDescriptor
+                    Address = recipient.Address,
+                    Amount = ToGraphQlAmount(recipient.Amount),
+                    Memo = recipient.Memo,
+                    AssetDesc = recipient.AssetDescriptor
                 }).ToList(),
-                srcPools = request.SourcePools,
-                recipientPaysFee = request.RecipientPaysFee,
-                confirmations = request.Confirmations
+                SrcPools = request.SourcePools,
+                RecipientPaysFee = request.RecipientPaysFee,
+                Confirmations = request.Confirmations
             };
         }
 
@@ -757,12 +683,6 @@ mutation($idAccount: Int!) {
             int errorCount = 0;
             while (!cancellationToken.IsCancellationRequested)
             {
-                var request = new GraphQLRequest
-                {
-                    Query = @"subscription($idAccount: Int!) { events(idAccount: $idAccount) { type height txid } }",
-                    Variables = new { idAccount = (int)accountId }
-                };
-
                 var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 using var subscriptionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
@@ -777,7 +697,7 @@ mutation($idAccount: Int!) {
                 IDisposable subscription = null;
                 try
                 {
-                    subscription = _graphQlClient.CreateSubscriptionStream(request, WebSocketExceptionHandler)
+                    subscription = _graphQlClient.SubscribeEvents(checked((int)accountId), WebSocketExceptionHandler)
                         .Subscribe(
                             response =>
                             {
